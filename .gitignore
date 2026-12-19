@@ -1,7 +1,11 @@
-__pycache__
-.idea
+__pycache__/
+.idea/
 *.pyproject.user
-krpcMultiRocket_cpp/.idea
-krpcMultiRocket_cpp/cmake-build-debug
-krpcMultiRocket_cpp_python_failed/.idea
-krpcMultiRocket_cpp_python_failed/cmake-build-debug
+cmake-build-*/
+build/
+.venv/
+.mpl/
+*.dll
+CMakeUserPresets.json
+/logs/recovery/
+/outputs/recovery/

@@ -4,24 +4,17 @@ import simple_pid
 import numpy as np
 
 import pyqtgraph.opengl as gl
-from PySide6 import QtTest
-from PySide6.QtCore import QThread
+from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication, QWidget
 
-from ui_form import Ui_Widget
-import pacifier.settings as settings
-import pacifier.supportFuncs as supportFuncs
+from .ui_form import Ui_Widget
+from . import settings, support
 
 
-class ExteriorThread(QThread):
-    def __init__(self, main):
-        super(ExteriorThread, self).__init__()
-        self.main = main
-
-    def run(self) -> None:
-        while True:
-            self.main.tick()
-            QtTest.QTest.qWait(50)
+def heading_pid(kp, ki, kd):
+    # With setpoint zero, pass -deltaHeading to recover the signed heading error.
+    return simple_pid.PID(kp, ki, kd, sample_time=None, output_limits=(-1, 1),
+                          differential_on_measurement=False)
 
 
 class Widget(QWidget):
@@ -41,7 +34,9 @@ class Widget(QWidget):
         self.ui.pushButton_stopVessel.released.connect(self.btn_stop_vessel)
 
         # graph part
-        self.exteriorThread = ExteriorThread(self)
+        self.timer = QTimer(self)
+        self.timer.setInterval(50)
+        self.timer.timeout.connect(self.tick)
         self.orientationGraph = gl.GLViewWidget()
 
         self.orientationGraph.opts['distance'] = 10  # init
@@ -68,15 +63,9 @@ class Widget(QWidget):
         self.space_center = self.conn.space_center
         self.vessel = self.space_center.active_vessel
 
-        self.engList: [list | None] = None
-        self.motorList: [list | None] = []
-        self.engPosList = None
-        self.engRotList = None
-        self.engNums = 0
-
         self.heightPid = simple_pid.PID(Kp=0.3, Ki=0.0001, Kd=0.6, differential_on_measurement=False, output_limits=(0.1, 0.8))
-        self.headingPidWheel = supportFuncs.PIDUsingE(kp=0.8, ki=0.0, kd=1.5)
-        self.headingPidEngine = supportFuncs.PIDUsingE(kp=1.0, ki=0.001, kd=3)
+        self.headingPidWheel = heading_pid(0.8, 0.0, 1.5)
+        self.headingPidEngine = heading_pid(1.0, 0.001, 3)
         self.pidControllerList = []
         for i in range(4):
             self.pidControllerList.append(simple_pid.PID(Kp=0.1, Kd=0.3, differential_on_measurement=False, output_limits=(-0.2, 0.2)))
@@ -88,12 +77,6 @@ class Widget(QWidget):
         self.engList = self.vessel.parts.engines
         self.motorList = self.vessel.parts.robotic_rotations
         self.engNums = len(self.engList)
-        for eng in self.engList:
-            tag = eng.part.tag[1:]
-            for motor in self.motorList:
-                if motor.part.tag[1:] == tag:
-                    self.motorList.append(motor)
-                    break
         self.motor_lb = self.select_eng_or_rot("rot", "lb")
         self.motor_rb = self.select_eng_or_rot("rot", "rb")
         self.motor_lf = self.select_eng_or_rot("rot", "lf")
@@ -135,8 +118,8 @@ class Widget(QWidget):
 
     def tick(self) -> None:
         # show up vector
-        upVec = supportFuncs.compute_up_vector(self.vessel.flight().pitch, self.vessel.flight().heading)
-        self.ui.label_upVec_value.setText(supportFuncs.form_vec_description(upVec))
+        upVec = support.compute_up_vector(self.vessel.flight().pitch, self.vessel.flight().heading)
+        self.ui.label_upVec_value.setText(support.form_vec_description(upVec))
         self.arrow.setData(pos=np.array([np.array([0, 0, 0]), upVec]))
 
         # height control
@@ -148,12 +131,12 @@ class Widget(QWidget):
         # heading control
         targetHeading = self.ui.horizontalSlider_heading.value() * 0.01 * 360
         self.ui.label_heading_value.setText("current heading:" + str(targetHeading)[0:5])
-        deltaHeading = supportFuncs.compute_error_vector(self.vessel.flight().heading, targetHeading)
+        deltaHeading = support.compute_error_vector(self.vessel.flight().heading, targetHeading)
         headingMotorCtrl = 0
         if settings.HEADING_CONTROL == settings.HEADING_CONTROL_WHEEL:
-            self.vessel.control.yaw = self.headingPidWheel(deltaHeading)
+            self.vessel.control.yaw = self.headingPidWheel(-deltaHeading)
         elif settings.HEADING_CONTROL == settings.HEADING_CONTROL_ENGINE:
-            headingMotorCtrl = 4 * self.headingPidEngine(deltaHeading)
+            headingMotorCtrl = 4 * self.headingPidEngine(-deltaHeading)
         else:
             pass
 
@@ -166,7 +149,7 @@ class Widget(QWidget):
             eng = self.engList[i]
             self.engPosList[i] = eng.part.position(self.vessel.reference_frame)
             # self.engRotList[i] = eng.part.rotation(self.vessel.reference_frame)
-            self.engPosList[i] = supportFuncs.rotate_to_world(self.engPosList[i], r, p, h)
+            self.engPosList[i] = support.rotate_to_world(self.engPosList[i], r, p, h)
             surfPos = eng.part.position(self.vessel.surface_reference_frame)
             ctrl = self.pidControllerList[i](surfPos[0])  # dt暂时用电脑时间，游戏不卡
             eng.thrust_limit = 0.3 + ctrl
@@ -181,7 +164,7 @@ class Widget(QWidget):
         if self.flyingMode == settings.FLYING_MODE_STOP:
             self.ui.label_currentMode.setText("current mode: stop")
             self.reset_motors()
-            v_side, v_forward = supportFuncs.get_velocity_in_body_frame(self.vessel)
+            v_side, v_forward = support.get_velocity_in_body_frame(self.vessel)
             b_side = np.tanh(v_side)
             b_forward = np.tanh(v_forward)
             # kill velocity in side direction
@@ -250,14 +233,15 @@ class Widget(QWidget):
         self.flyingMode = settings.FLYING_MODE_STOP
 
     def btn_start(self):
-        self.exteriorThread.start()
+        self.timer.start()
 
     def btn_stop(self):
-        self.exteriorThread.terminate()
+        self.timer.stop()
 
     def closeEvent(self, event):
-        if self.exteriorThread.isRunning():
-            self.exteriorThread.terminate()
+        self.timer.stop()
+        self.conn.close()
+        super().closeEvent(event)
 
 
 if __name__ == "__main__":

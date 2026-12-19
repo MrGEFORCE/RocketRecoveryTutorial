@@ -1,9 +1,4 @@
+-r ../ksp/requirements.txt
 PySide6
 pyqtgraph
-pyopengl
-
-krpc
-protobuf
-
-numpy
-simple_pid
+PyOpenGL

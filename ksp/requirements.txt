@@ -1,0 +1,5 @@
+numpy
+simple-pid>=2,<3
+krpc
+protobuf
+scipy
